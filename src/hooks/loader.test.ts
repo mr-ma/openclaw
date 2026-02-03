@@ -8,6 +8,8 @@ import {
   getRegisteredEventKeys,
   triggerInternalHook,
   createInternalHookEvent,
+  hasMessageHooks,
+  hasMessageSendingHooks,
 } from "./internal-hooks.js";
 import { loadInternalHooks } from "./loader.js";
 
@@ -269,6 +271,86 @@ describe("loader", () => {
       // the call count from this context without more complex test infrastructure
       // This test mainly verifies that loading and triggering doesn't crash
       expect(getRegisteredEventKeys()).toContain("command:new");
+    });
+
+    it("should register message:received events with registerMessageHook", async () => {
+      // This test ensures message:received events use the specialized registration
+      // function so that hasMessageHooks() returns true
+      const handlerPath = path.join(tmpDir, "message-received-handler.js");
+      await fs.writeFile(handlerPath, "export default async function() {}", "utf-8");
+
+      const cfg: OpenClawConfig = {
+        hooks: {
+          internal: {
+            enabled: true,
+            handlers: [
+              { event: "message:received", module: handlerPath },
+            ],
+          },
+        },
+      };
+
+      const count = await loadInternalHooks(cfg, tmpDir);
+      expect(count).toBe(1);
+
+      // Critical assertion: hasMessageHooks() must return true
+      // This would fail if the loader used registerInternalHook instead of registerMessageHook
+      expect(hasMessageHooks()).toBe(true);
+    });
+
+    it("should register message:sending events with registerMessageSendingHook", async () => {
+      // This test ensures message:sending events use the specialized registration
+      // function so that hasMessageSendingHooks() returns true
+      //
+      // BUG PREVENTION: This test catches the bug where loader.ts only checked
+      // for "message:received" in isMessageEvent() and silently fell back to
+      // registerInternalHook for "message:sending" events, causing
+      // hasMessageSendingHooks() to return false.
+      const handlerPath = path.join(tmpDir, "message-sending-handler.js");
+      await fs.writeFile(handlerPath, "export default async function() {}", "utf-8");
+
+      const cfg: OpenClawConfig = {
+        hooks: {
+          internal: {
+            enabled: true,
+            handlers: [
+              { event: "message:sending", module: handlerPath },
+            ],
+          },
+        },
+      };
+
+      const count = await loadInternalHooks(cfg, tmpDir);
+      expect(count).toBe(1);
+
+      // Critical assertion: hasMessageSendingHooks() must return true
+      // This would fail if the loader used registerInternalHook instead of registerMessageSendingHook
+      expect(hasMessageSendingHooks()).toBe(true);
+    });
+
+    it("should register both message:received and message:sending from same handler", async () => {
+      // Test that a hook declaring both events gets registered correctly for both
+      const handlerPath = path.join(tmpDir, "dual-message-handler.js");
+      await fs.writeFile(handlerPath, "export default async function() {}", "utf-8");
+
+      const cfg: OpenClawConfig = {
+        hooks: {
+          internal: {
+            enabled: true,
+            handlers: [
+              { event: "message:received", module: handlerPath },
+              { event: "message:sending", module: handlerPath },
+            ],
+          },
+        },
+      };
+
+      const count = await loadInternalHooks(cfg, tmpDir);
+      expect(count).toBe(2);
+
+      // Both specialized handlers must be registered
+      expect(hasMessageHooks()).toBe(true);
+      expect(hasMessageSendingHooks()).toBe(true);
     });
   });
 });

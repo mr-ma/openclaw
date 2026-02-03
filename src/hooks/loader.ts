@@ -8,17 +8,24 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { OpenClawConfig } from "../config/config.js";
-import type { InternalHookHandler, MessageHookHandler } from "./internal-hooks.js";
+import type { InternalHookHandler, MessageHookHandler, MessageSendingHookHandler } from "./internal-hooks.js";
 import { resolveHookConfig } from "./config.js";
 import { shouldIncludeHook } from "./config.js";
-import { registerInternalHook, registerMessageHook } from "./internal-hooks.js";
+import { registerInternalHook, registerMessageHook, registerMessageSendingHook } from "./internal-hooks.js";
 import { loadWorkspaceHookEntries } from "./workspace.js";
 
 /**
- * Check if an event is a message hook event
+ * Check if an event is a message:received hook event
  */
-function isMessageEvent(event: string): boolean {
+function isMessageReceivedEvent(event: string): boolean {
   return event === "message_received" || event === "message:received";
+}
+
+/**
+ * Check if an event is a message:sending hook event
+ */
+function isMessageSendingEvent(event: string): boolean {
+  return event === "message_sending" || event === "message:sending";
 }
 
 /**
@@ -92,8 +99,10 @@ export async function loadInternalHooks(
 
         for (const event of events) {
           // Use specialized registration for message hooks
-          if (isMessageEvent(event)) {
+          if (isMessageReceivedEvent(event)) {
             registerMessageHook(handler as MessageHookHandler);
+          } else if (isMessageSendingEvent(event)) {
+            registerMessageSendingHook(handler as MessageSendingHookHandler);
           } else {
             registerInternalHook(event, handler as InternalHookHandler);
           }
@@ -141,8 +150,10 @@ export async function loadInternalHooks(
       }
 
       // Register the handler (use specialized registration for message hooks)
-      if (isMessageEvent(handlerConfig.event)) {
+      if (isMessageReceivedEvent(handlerConfig.event)) {
         registerMessageHook(handler as MessageHookHandler);
+      } else if (isMessageSendingEvent(handlerConfig.event)) {
+        registerMessageSendingHook(handler as MessageSendingHookHandler);
       } else {
         registerInternalHook(handlerConfig.event, handler as InternalHookHandler);
       }
