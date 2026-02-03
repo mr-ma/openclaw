@@ -8,11 +8,18 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { OpenClawConfig } from "../config/config.js";
-import type { InternalHookHandler } from "./internal-hooks.js";
+import type { InternalHookHandler, MessageHookHandler } from "./internal-hooks.js";
 import { resolveHookConfig } from "./config.js";
 import { shouldIncludeHook } from "./config.js";
-import { registerInternalHook } from "./internal-hooks.js";
+import { registerInternalHook, registerMessageHook } from "./internal-hooks.js";
 import { loadWorkspaceHookEntries } from "./workspace.js";
+
+/**
+ * Check if an event is a message hook event
+ */
+function isMessageEvent(event: string): boolean {
+  return event === "message_received" || event === "message:received";
+}
 
 /**
  * Load and register all hook handlers
@@ -84,7 +91,12 @@ export async function loadInternalHooks(
         }
 
         for (const event of events) {
-          registerInternalHook(event, handler as InternalHookHandler);
+          // Use specialized registration for message hooks
+          if (isMessageEvent(event)) {
+            registerMessageHook(handler as MessageHookHandler);
+          } else {
+            registerInternalHook(event, handler as InternalHookHandler);
+          }
         }
 
         console.log(
@@ -128,8 +140,12 @@ export async function loadInternalHooks(
         continue;
       }
 
-      // Register the handler
-      registerInternalHook(handlerConfig.event, handler as InternalHookHandler);
+      // Register the handler (use specialized registration for message hooks)
+      if (isMessageEvent(handlerConfig.event)) {
+        registerMessageHook(handler as MessageHookHandler);
+      } else {
+        registerInternalHook(handlerConfig.event, handler as InternalHookHandler);
+      }
       console.log(
         `Registered hook (legacy): ${handlerConfig.event} -> ${modulePath}${exportName !== "default" ? `#${exportName}` : ""}`,
       );

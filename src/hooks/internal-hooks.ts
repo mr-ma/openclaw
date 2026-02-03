@@ -8,7 +8,7 @@
 import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
 import type { OpenClawConfig } from "../config/config.js";
 
-export type InternalHookEventType = "command" | "session" | "agent" | "gateway";
+export type InternalHookEventType = "command" | "session" | "agent" | "gateway" | "message";
 
 export type AgentBootstrapHookContext = {
   workspaceDir: string;
@@ -42,8 +42,69 @@ export interface InternalHookEvent {
 
 export type InternalHookHandler = (event: InternalHookEvent) => Promise<void> | void;
 
+// ==========================================
+// MESSAGE HOOK TYPES (declared early for handler registry)
+// ==========================================
+
+/**
+ * Context for message:received hook
+ */
+export interface MessageReceivedContext {
+  /** Sender phone number (E.164 format) */
+  from: string;
+  /** Message body */
+  body: string;
+  /** Chat type */
+  chatType: "direct" | "group";
+  /** Chat ID (JID) */
+  chatId: string;
+  /** Sender name (push name) */
+  senderName?: string;
+  /** Sender phone for groups */
+  senderE164?: string;
+  /** Account ID */
+  accountId: string;
+  /** Message timestamp */
+  timestamp?: number;
+  /** Group subject */
+  groupSubject?: string;
+  /** Function to send a reply */
+  reply: (text: string) => Promise<void>;
+  /** Index signature for compatibility with Record<string, unknown> */
+  [key: string]: unknown;
+}
+
+/**
+ * Result from a message:received hook handler
+ */
+export interface MessageHookResult {
+  /** If true, block the message from reaching the agent */
+  blocked?: boolean;
+  /** If blocked, optionally send this reply to the sender */
+  reply?: string;
+  /** Modified message content (if handler wants to transform the message) */
+  modifiedContent?: string;
+}
+
+export type MessageReceivedHookEvent = InternalHookEvent & {
+  type: "message";
+  action: "received";
+  context: MessageReceivedContext;
+};
+
+export type MessageHookHandler = (
+  event: MessageReceivedHookEvent,
+) => Promise<MessageHookResult | void> | MessageHookResult | void;
+
+// ==========================================
+// HANDLER REGISTRIES
+// ==========================================
+
 /** Registry of hook handlers by event key */
 const handlers = new Map<string, InternalHookHandler[]>();
+
+/** Registry of message hook handlers */
+const messageHandlers: MessageHookHandler[] = [];
 
 /**
  * Register a hook handler for a specific event type or event:action combination
@@ -99,6 +160,7 @@ export function unregisterInternalHook(eventKey: string, handler: InternalHookHa
  */
 export function clearInternalHooks(): void {
   handlers.clear();
+  messageHandlers.length = 0;
 }
 
 /**
@@ -178,4 +240,91 @@ export function isAgentBootstrapEvent(event: InternalHookEvent): event is AgentB
     return false;
   }
   return Array.isArray(context.bootstrapFiles);
+}
+
+// ==========================================
+// MESSAGE HOOK FUNCTIONS
+// ==========================================
+
+/**
+ * Register a handler for message:received events
+ *
+ * Unlike regular hooks, message hooks can return a result to block/modify messages.
+ */
+export function registerMessageHook(handler: MessageHookHandler): void {
+  messageHandlers.push(handler);
+}
+
+/**
+ * Unregister a message hook handler
+ */
+export function unregisterMessageHook(handler: MessageHookHandler): void {
+  const index = messageHandlers.indexOf(handler);
+  if (index !== -1) {
+    messageHandlers.splice(index, 1);
+  }
+}
+
+/**
+ * Trigger message:received hook and collect results
+ *
+ * If any handler returns { blocked: true }, the message is blocked.
+ * The first blocking handler's reply is used.
+ */
+export async function triggerMessageReceivedHook(
+  context: MessageReceivedContext,
+): Promise<MessageHookResult> {
+  if (messageHandlers.length === 0) {
+    return {};
+  }
+
+  const event: MessageReceivedHookEvent = {
+    type: "message",
+    action: "received",
+    sessionKey: `${context.accountId}:${context.chatId}`,
+    context,
+    timestamp: new Date(),
+    messages: [],
+  };
+
+  let result: MessageHookResult = {};
+  let modifiedContent = context.body;
+
+  for (const handler of messageHandlers) {
+    try {
+      const handlerResult = await handler(event);
+      if (handlerResult) {
+        // If blocked, stop processing and return immediately
+        if (handlerResult.blocked) {
+          return {
+            blocked: true,
+            reply: handlerResult.reply,
+          };
+        }
+        // Collect content modifications
+        if (handlerResult.modifiedContent !== undefined) {
+          modifiedContent = handlerResult.modifiedContent;
+        }
+      }
+    } catch (err) {
+      console.error(
+        `Message hook error:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  // Return any modifications
+  if (modifiedContent !== context.body) {
+    result.modifiedContent = modifiedContent;
+  }
+
+  return result;
+}
+
+/**
+ * Check if any message hooks are registered
+ */
+export function hasMessageHooks(): boolean {
+  return messageHandlers.length > 0;
 }

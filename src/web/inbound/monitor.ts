@@ -4,6 +4,10 @@ import type { WebInboundMessage, WebListenerCloseReason } from "./types.js";
 import { createInboundDebouncer } from "../../auto-reply/inbound-debounce.js";
 import { formatLocationText } from "../../channels/location.js";
 import { logVerbose, shouldLogVerbose } from "../../globals.js";
+import {
+  hasMessageHooks,
+  triggerMessageReceivedHook,
+} from "../../hooks/internal-hooks.js";
 import { recordChannelActivity } from "../../infra/channel-activity.js";
 import { getChildLogger } from "../../logging/logger.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -296,7 +300,7 @@ export async function monitorWebInbox(options: {
         { from, to: selfE164 ?? "me", body, mediaPath, mediaType, timestamp },
         "inbound message",
       );
-      const inboundMessage: WebInboundMessage = {
+      let inboundMessage: WebInboundMessage = {
         id,
         from,
         conversationId: from,
@@ -327,6 +331,53 @@ export async function monitorWebInbox(options: {
         mediaPath,
         mediaType,
       };
+
+      // ==========================================
+      // TRIGGER message:received HOOK
+      // ==========================================
+      // Hooks can block the message or modify its content
+      if (hasMessageHooks()) {
+        try {
+          const hookResult = await triggerMessageReceivedHook({
+            from,
+            body,
+            chatType: group ? "group" : "direct",
+            chatId: remoteJid,
+            senderName,
+            senderE164: senderE164 ?? undefined,
+            accountId: access.resolvedAccountId,
+            timestamp,
+            groupSubject,
+            reply,
+          });
+
+          // If hook blocked the message, send reply and skip processing
+          if (hookResult.blocked) {
+            if (hookResult.reply) {
+              try {
+                await reply(hookResult.reply);
+                if (shouldLogVerbose()) {
+                  logVerbose(`[message-hook] Blocked message from ${from}, sent rejection reply`);
+                }
+              } catch (replyErr) {
+                logVerbose(`[message-hook] Failed to send rejection reply: ${String(replyErr)}`);
+              }
+            } else if (shouldLogVerbose()) {
+              logVerbose(`[message-hook] Blocked message from ${from} (no reply configured)`);
+            }
+            continue; // Skip to next message
+          }
+
+          // If hook modified the content, update the message
+          if (hookResult.modifiedContent !== undefined) {
+            inboundMessage = { ...inboundMessage, body: hookResult.modifiedContent };
+          }
+        } catch (hookErr) {
+          // Hook errors should not block message processing
+          logVerbose(`[message-hook] Hook error (non-fatal): ${String(hookErr)}`);
+        }
+      }
+
       try {
         const task = Promise.resolve(debouncer.enqueue(inboundMessage));
         void task.catch((err) => {

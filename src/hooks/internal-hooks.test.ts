@@ -3,12 +3,18 @@ import {
   clearInternalHooks,
   createInternalHookEvent,
   getRegisteredEventKeys,
+  hasMessageHooks,
   isAgentBootstrapEvent,
   registerInternalHook,
+  registerMessageHook,
   triggerInternalHook,
+  triggerMessageReceivedHook,
   unregisterInternalHook,
+  unregisterMessageHook,
   type AgentBootstrapHookContext,
   type InternalHookEvent,
+  type MessageHookHandler,
+  type MessageReceivedContext,
 } from "./internal-hooks.js";
 
 describe("hooks", () => {
@@ -242,6 +248,273 @@ describe("hooks", () => {
       await triggerInternalHook(event3);
 
       expect(results).toHaveLength(2);
+    });
+  });
+});
+
+describe("message hooks", () => {
+  const registeredHandlers: MessageHookHandler[] = [];
+
+  beforeEach(() => {
+    clearInternalHooks();
+    for (const handler of registeredHandlers) {
+      unregisterMessageHook(handler);
+    }
+    registeredHandlers.length = 0;
+  });
+
+  afterEach(() => {
+    for (const handler of registeredHandlers) {
+      unregisterMessageHook(handler);
+    }
+    registeredHandlers.length = 0;
+  });
+
+  const createMockContext = (
+    overrides: Partial<MessageReceivedContext> = {},
+  ): MessageReceivedContext => ({
+    from: "+491234567890",
+    body: "Hello, world!",
+    chatType: "direct",
+    chatId: "491234567890@s.whatsapp.net",
+    senderName: "Test User",
+    accountId: "account-123",
+    timestamp: Date.now(),
+    reply: async () => {},
+    ...overrides,
+  });
+
+  describe("hasMessageHooks", () => {
+    it("returns false when no handlers registered", () => {
+      expect(hasMessageHooks()).toBe(false);
+    });
+
+    it("returns true when handlers are registered", () => {
+      const handler: MessageHookHandler = () => {};
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+      expect(hasMessageHooks()).toBe(true);
+    });
+  });
+
+  describe("registerMessageHook", () => {
+    it("registers a handler", () => {
+      const handler: MessageHookHandler = () => {};
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+      expect(hasMessageHooks()).toBe(true);
+    });
+
+    it("allows multiple handlers", () => {
+      const handler1: MessageHookHandler = () => {};
+      const handler2: MessageHookHandler = () => {};
+      registerMessageHook(handler1);
+      registerMessageHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+      expect(hasMessageHooks()).toBe(true);
+    });
+  });
+
+  describe("unregisterMessageHook", () => {
+    it("removes a registered handler", () => {
+      const handler: MessageHookHandler = () => {};
+      registerMessageHook(handler);
+      unregisterMessageHook(handler);
+      expect(hasMessageHooks()).toBe(false);
+    });
+
+    it("does nothing for unregistered handler", () => {
+      const handler1: MessageHookHandler = () => {};
+      const handler2: MessageHookHandler = () => {};
+      registerMessageHook(handler1);
+      registeredHandlers.push(handler1);
+
+      // Unregister handler that was never registered
+      unregisterMessageHook(handler2);
+
+      expect(hasMessageHooks()).toBe(true);
+    });
+  });
+
+  describe("triggerMessageReceivedHook", () => {
+    it("returns empty result when no handlers", async () => {
+      const context = createMockContext();
+      const result = await triggerMessageReceivedHook(context);
+      expect(result).toEqual({});
+    });
+
+    it("calls handler with correct event structure", async () => {
+      let receivedEvent: unknown = null;
+      const handler: MessageHookHandler = (event) => {
+        receivedEvent = event;
+      };
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext({
+        from: "+491111111111",
+        body: "Test message",
+        chatType: "group",
+      });
+      await triggerMessageReceivedHook(context);
+
+      expect(receivedEvent).not.toBeNull();
+      const event = receivedEvent as { type: string; action: string; context: MessageReceivedContext };
+      expect(event.type).toBe("message");
+      expect(event.action).toBe("received");
+      expect(event.context.from).toBe("+491111111111");
+      expect(event.context.body).toBe("Test message");
+      expect(event.context.chatType).toBe("group");
+    });
+
+    it("returns blocked result when handler blocks", async () => {
+      const handler: MessageHookHandler = () => ({
+        blocked: true,
+        reply: "Access denied",
+      });
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext();
+      const result = await triggerMessageReceivedHook(context);
+
+      expect(result.blocked).toBe(true);
+      expect(result.reply).toBe("Access denied");
+    });
+
+    it("stops processing after first blocking handler", async () => {
+      let handler2Called = false;
+
+      const handler1: MessageHookHandler = () => ({
+        blocked: true,
+        reply: "Blocked by handler 1",
+      });
+      const handler2: MessageHookHandler = () => {
+        handler2Called = true;
+        return { blocked: true, reply: "Blocked by handler 2" };
+      };
+
+      registerMessageHook(handler1);
+      registerMessageHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockContext();
+      const result = await triggerMessageReceivedHook(context);
+
+      expect(result.blocked).toBe(true);
+      expect(result.reply).toBe("Blocked by handler 1");
+      expect(handler2Called).toBe(false);
+    });
+
+    it("collects modified content from handlers", async () => {
+      const handler: MessageHookHandler = () => ({
+        modifiedContent: "Modified message",
+      });
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext({ body: "Original message" });
+      const result = await triggerMessageReceivedHook(context);
+
+      expect(result.blocked).toBeUndefined();
+      expect(result.modifiedContent).toBe("Modified message");
+    });
+
+    it("chains content modifications through multiple handlers", async () => {
+      const handler1: MessageHookHandler = () => ({
+        modifiedContent: "First modification",
+      });
+      const handler2: MessageHookHandler = () => ({
+        modifiedContent: "Second modification",
+      });
+
+      registerMessageHook(handler1);
+      registerMessageHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockContext({ body: "Original" });
+      const result = await triggerMessageReceivedHook(context);
+
+      // Last handler's modification wins
+      expect(result.modifiedContent).toBe("Second modification");
+    });
+
+    it("handles async handlers", async () => {
+      const handler: MessageHookHandler = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { blocked: true, reply: "Async block" };
+      };
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext();
+      const result = await triggerMessageReceivedHook(context);
+
+      expect(result.blocked).toBe(true);
+      expect(result.reply).toBe("Async block");
+    });
+
+    it("continues processing if handler throws", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      let handler2Called = false;
+
+      const handler1: MessageHookHandler = () => {
+        throw new Error("Handler error");
+      };
+      const handler2: MessageHookHandler = () => {
+        handler2Called = true;
+        return { modifiedContent: "From handler 2" };
+      };
+
+      registerMessageHook(handler1);
+      registerMessageHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockContext();
+      const result = await triggerMessageReceivedHook(context);
+
+      // Handler 2 should still run despite handler 1 throwing
+      expect(handler2Called).toBe(true);
+      expect(result.modifiedContent).toBe("From handler 2");
+      expect(consoleError).toHaveBeenCalled();
+
+      consoleError.mockRestore();
+    });
+
+    it("generates correct sessionKey from context", async () => {
+      let receivedSessionKey: string | undefined;
+      const handler: MessageHookHandler = (event) => {
+        receivedSessionKey = event.sessionKey;
+      };
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext({
+        accountId: "my-account",
+        chatId: "chat-123",
+      });
+      await triggerMessageReceivedHook(context);
+
+      expect(receivedSessionKey).toBe("my-account:chat-123");
+    });
+
+    it("passes reply function through context", async () => {
+      let replyCalled = false;
+      const mockReply = async (text: string) => {
+        replyCalled = true;
+        expect(text).toBe("test reply");
+      };
+
+      const handler: MessageHookHandler = async (event) => {
+        await event.context.reply("test reply");
+      };
+      registerMessageHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockContext({ reply: mockReply });
+      await triggerMessageReceivedHook(context);
+
+      expect(replyCalled).toBe(true);
     });
   });
 });
