@@ -4,17 +4,23 @@ import {
   createInternalHookEvent,
   getRegisteredEventKeys,
   hasMessageHooks,
+  hasMessageSendingHooks,
   isAgentBootstrapEvent,
   registerInternalHook,
   registerMessageHook,
+  registerMessageSendingHook,
   triggerInternalHook,
   triggerMessageReceivedHook,
+  triggerMessageSendingHook,
   unregisterInternalHook,
   unregisterMessageHook,
+  unregisterMessageSendingHook,
   type AgentBootstrapHookContext,
   type InternalHookEvent,
   type MessageHookHandler,
   type MessageReceivedContext,
+  type MessageSendingContext,
+  type MessageSendingHookHandler,
 } from "./internal-hooks.js";
 
 describe("hooks", () => {
@@ -515,6 +521,312 @@ describe("message hooks", () => {
       await triggerMessageReceivedHook(context);
 
       expect(replyCalled).toBe(true);
+    });
+  });
+});
+
+describe("message sending hooks", () => {
+  const registeredHandlers: MessageSendingHookHandler[] = [];
+
+  beforeEach(() => {
+    clearInternalHooks();
+    for (const handler of registeredHandlers) {
+      unregisterMessageSendingHook(handler);
+    }
+    registeredHandlers.length = 0;
+  });
+
+  afterEach(() => {
+    for (const handler of registeredHandlers) {
+      unregisterMessageSendingHook(handler);
+    }
+    registeredHandlers.length = 0;
+  });
+
+  const createMockSendingContext = (
+    overrides: Partial<MessageSendingContext> = {},
+  ): MessageSendingContext => ({
+    to: "+491234567890",
+    content: "Hello, world!",
+    channel: "whatsapp",
+    accountId: "account-123",
+    sessionKey: "session-123",
+    ...overrides,
+  });
+
+  describe("hasMessageSendingHooks", () => {
+    it("returns false when no handlers registered", () => {
+      expect(hasMessageSendingHooks()).toBe(false);
+    });
+
+    it("returns true when handlers are registered", () => {
+      const handler: MessageSendingHookHandler = () => {};
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+      expect(hasMessageSendingHooks()).toBe(true);
+    });
+  });
+
+  describe("registerMessageSendingHook", () => {
+    it("registers a handler", () => {
+      const handler: MessageSendingHookHandler = () => {};
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+      expect(hasMessageSendingHooks()).toBe(true);
+    });
+
+    it("allows multiple handlers", () => {
+      const handler1: MessageSendingHookHandler = () => {};
+      const handler2: MessageSendingHookHandler = () => {};
+      registerMessageSendingHook(handler1);
+      registerMessageSendingHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+      expect(hasMessageSendingHooks()).toBe(true);
+    });
+  });
+
+  describe("unregisterMessageSendingHook", () => {
+    it("removes a registered handler", () => {
+      const handler: MessageSendingHookHandler = () => {};
+      registerMessageSendingHook(handler);
+      unregisterMessageSendingHook(handler);
+      expect(hasMessageSendingHooks()).toBe(false);
+    });
+
+    it("does nothing for unregistered handler", () => {
+      const handler1: MessageSendingHookHandler = () => {};
+      const handler2: MessageSendingHookHandler = () => {};
+      registerMessageSendingHook(handler1);
+      registeredHandlers.push(handler1);
+
+      // Unregister handler that was never registered
+      unregisterMessageSendingHook(handler2);
+
+      expect(hasMessageSendingHooks()).toBe(true);
+    });
+  });
+
+  describe("triggerMessageSendingHook", () => {
+    it("returns empty result when no handlers", async () => {
+      const context = createMockSendingContext();
+      const result = await triggerMessageSendingHook(context);
+      expect(result).toEqual({});
+    });
+
+    it("calls handler with correct event structure", async () => {
+      let receivedEvent: unknown = null;
+      const handler: MessageSendingHookHandler = (event) => {
+        receivedEvent = event;
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({
+        to: "+491111111111",
+        content: "Test message",
+        channel: "telegram",
+      });
+      await triggerMessageSendingHook(context);
+
+      expect(receivedEvent).not.toBeNull();
+      const event = receivedEvent as { type: string; action: string; context: MessageSendingContext };
+      expect(event.type).toBe("message");
+      expect(event.action).toBe("sending");
+      expect(event.context.to).toBe("+491111111111");
+      expect(event.context.content).toBe("Test message");
+      expect(event.context.channel).toBe("telegram");
+    });
+
+    it("returns cancel result when handler cancels", async () => {
+      const handler: MessageSendingHookHandler = () => ({
+        cancel: true,
+      });
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext();
+      const result = await triggerMessageSendingHook(context);
+
+      expect(result.cancel).toBe(true);
+    });
+
+    it("stops processing after first cancelling handler", async () => {
+      let handler2Called = false;
+
+      const handler1: MessageSendingHookHandler = () => ({
+        cancel: true,
+      });
+      const handler2: MessageSendingHookHandler = () => {
+        handler2Called = true;
+        return { cancel: true };
+      };
+
+      registerMessageSendingHook(handler1);
+      registerMessageSendingHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockSendingContext();
+      const result = await triggerMessageSendingHook(context);
+
+      expect(result.cancel).toBe(true);
+      expect(handler2Called).toBe(false);
+    });
+
+    it("collects modified content from handlers", async () => {
+      const handler: MessageSendingHookHandler = () => ({
+        modifiedContent: "Modified message",
+      });
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({ content: "Original message" });
+      const result = await triggerMessageSendingHook(context);
+
+      expect(result.cancel).toBeUndefined();
+      expect(result.modifiedContent).toBe("Modified message");
+    });
+
+    it("chains content modifications through multiple handlers", async () => {
+      const handler1: MessageSendingHookHandler = (event) => ({
+        modifiedContent: event.context.content + " [modified by handler1]",
+      });
+      const handler2: MessageSendingHookHandler = (event) => ({
+        modifiedContent: event.context.content + " [modified by handler2]",
+      });
+
+      registerMessageSendingHook(handler1);
+      registerMessageSendingHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockSendingContext({ content: "Original" });
+      const result = await triggerMessageSendingHook(context);
+
+      // Each handler should see the modified content from the previous one
+      expect(result.modifiedContent).toBe("Original [modified by handler1] [modified by handler2]");
+    });
+
+    it("handles async handlers", async () => {
+      const handler: MessageSendingHookHandler = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { cancel: true };
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext();
+      const result = await triggerMessageSendingHook(context);
+
+      expect(result.cancel).toBe(true);
+    });
+
+    it("continues processing if handler throws", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      let handler2Called = false;
+
+      const handler1: MessageSendingHookHandler = () => {
+        throw new Error("Handler error");
+      };
+      const handler2: MessageSendingHookHandler = () => {
+        handler2Called = true;
+        return { modifiedContent: "From handler 2" };
+      };
+
+      registerMessageSendingHook(handler1);
+      registerMessageSendingHook(handler2);
+      registeredHandlers.push(handler1, handler2);
+
+      const context = createMockSendingContext();
+      const result = await triggerMessageSendingHook(context);
+
+      // Handler 2 should still run despite handler 1 throwing
+      expect(handler2Called).toBe(true);
+      expect(result.modifiedContent).toBe("From handler 2");
+      expect(consoleError).toHaveBeenCalled();
+
+      consoleError.mockRestore();
+    });
+
+    it("generates correct sessionKey from context", async () => {
+      let receivedSessionKey: string | undefined;
+      const handler: MessageSendingHookHandler = (event) => {
+        receivedSessionKey = event.sessionKey;
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({
+        sessionKey: "my-session-key",
+      });
+      await triggerMessageSendingHook(context);
+
+      expect(receivedSessionKey).toBe("my-session-key");
+    });
+
+    it("generates sessionKey from accountId and to if sessionKey not provided", async () => {
+      let receivedSessionKey: string | undefined;
+      const handler: MessageSendingHookHandler = (event) => {
+        receivedSessionKey = event.sessionKey;
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({
+        accountId: "my-account",
+        to: "+491234567890",
+        sessionKey: undefined,
+      });
+      await triggerMessageSendingHook(context);
+
+      expect(receivedSessionKey).toBe("my-account:+491234567890");
+    });
+
+    it("can inject refcode into outgoing message", async () => {
+      // This is the key use case for the concierge system
+      const handler: MessageSendingHookHandler = (event) => {
+        const content = event.context.content;
+        // Inject refcode if not present
+        if (!content.includes("(ref:")) {
+          return {
+            modifiedContent: content.replace(
+              /^(Hi[!,]?\s*)/i,
+              "$1(ref: REF-TEST) ",
+            ),
+          };
+        }
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({
+        content: "Hi! I'm reaching out on behalf of a client looking for a spa.",
+      });
+      const result = await triggerMessageSendingHook(context);
+
+      expect(result.modifiedContent).toBe(
+        "Hi! (ref: REF-TEST) I'm reaching out on behalf of a client looking for a spa.",
+      );
+    });
+
+    it("does not modify message if refcode already present", async () => {
+      const handler: MessageSendingHookHandler = (event) => {
+        const content = event.context.content;
+        if (!content.includes("(ref:")) {
+          return {
+            modifiedContent: content.replace(/^(Hi[!,]?\s*)/i, "$1(ref: REF-NEW) "),
+          };
+        }
+        // Return nothing if refcode already present
+      };
+      registerMessageSendingHook(handler);
+      registeredHandlers.push(handler);
+
+      const context = createMockSendingContext({
+        content: "Hi! (ref: REF-EXISTING) I'm reaching out on behalf of a client.",
+      });
+      const result = await triggerMessageSendingHook(context);
+
+      // No modification should occur
+      expect(result.modifiedContent).toBeUndefined();
     });
   });
 });

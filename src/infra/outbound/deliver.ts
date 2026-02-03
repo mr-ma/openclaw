@@ -21,6 +21,10 @@ import {
   appendAssistantMessageToSessionTranscript,
   resolveMirroredTranscriptText,
 } from "../../config/sessions.js";
+import {
+  hasMessageSendingHooks,
+  triggerMessageSendingHook,
+} from "../../hooks/internal-hooks.js";
 import { markdownToSignalTextChunks, type SignalTextStyleRange } from "../../signal/format.js";
 import { sendMessageSignal } from "../../signal/send.js";
 import { normalizeReplyPayloadsForDelivery } from "./payloads.js";
@@ -319,8 +323,31 @@ export async function deliverOutboundPayloads(params: {
   };
   const normalizedPayloads = normalizeReplyPayloadsForDelivery(payloads);
   for (const payload of normalizedPayloads) {
+    let payloadText = payload.text ?? "";
+
+    // Trigger message:sending hook if any are registered
+    if (hasMessageSendingHooks() && payloadText) {
+      const hookResult = await triggerMessageSendingHook({
+        to,
+        content: payloadText,
+        channel,
+        accountId,
+        sessionKey: params.mirror?.sessionKey,
+      });
+
+      // If hook cancelled, skip this payload
+      if (hookResult.cancel) {
+        continue;
+      }
+
+      // If hook modified content, use the modified version
+      if (hookResult.modifiedContent !== undefined) {
+        payloadText = hookResult.modifiedContent;
+      }
+    }
+
     const payloadSummary: NormalizedOutboundPayload = {
-      text: payload.text ?? "",
+      text: payloadText,
       mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
       channelData: payload.channelData,
     };
@@ -328,7 +355,8 @@ export async function deliverOutboundPayloads(params: {
       throwIfAborted(abortSignal);
       params.onPayload?.(payloadSummary);
       if (handler.sendPayload && payload.channelData) {
-        results.push(await handler.sendPayload(payload));
+        // Update payload text with potentially modified content
+        results.push(await handler.sendPayload({ ...payload, text: payloadText }));
         continue;
       }
       if (payloadSummary.mediaUrls.length === 0) {

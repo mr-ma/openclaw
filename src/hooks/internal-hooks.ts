@@ -97,14 +97,61 @@ export type MessageHookHandler = (
 ) => Promise<MessageHookResult | void> | MessageHookResult | void;
 
 // ==========================================
+// MESSAGE:SENDING HOOK TYPES
+// ==========================================
+
+/**
+ * Context for message:sending hook
+ */
+export interface MessageSendingContext {
+  /** Recipient phone number or chat ID */
+  to: string;
+  /** Message content to be sent */
+  content: string;
+  /** Channel being used (whatsapp, telegram, etc.) */
+  channel: string;
+  /** Account ID */
+  accountId?: string;
+  /** Session key */
+  sessionKey?: string;
+  /** Additional metadata */
+  metadata?: Record<string, unknown>;
+  /** Index signature for compatibility with Record<string, unknown> */
+  [key: string]: unknown;
+}
+
+/**
+ * Result from a message:sending hook handler
+ */
+export interface MessageSendingHookResult {
+  /** If true, cancel the message (don't send it) */
+  cancel?: boolean;
+  /** Modified message content (if handler wants to transform the message) */
+  modifiedContent?: string;
+}
+
+export type MessageSendingHookEvent = InternalHookEvent & {
+  type: "message";
+  action: "sending";
+  context: MessageSendingContext;
+};
+
+export type MessageSendingHookHandler = (
+  event: MessageSendingHookEvent,
+) => Promise<MessageSendingHookResult | void> | MessageSendingHookResult | void;
+
+// ==========================================
 // HANDLER REGISTRIES
 // ==========================================
 
 /** Registry of hook handlers by event key */
 const handlers = new Map<string, InternalHookHandler[]>();
 
-/** Registry of message hook handlers */
+/** Registry of message:received hook handlers */
 const messageHandlers: MessageHookHandler[] = [];
+
+/** Registry of message:sending hook handlers */
+const messageSendingHandlers: MessageSendingHookHandler[] = [];
 
 /**
  * Register a hook handler for a specific event type or event:action combination
@@ -161,6 +208,7 @@ export function unregisterInternalHook(eventKey: string, handler: InternalHookHa
 export function clearInternalHooks(): void {
   handlers.clear();
   messageHandlers.length = 0;
+  messageSendingHandlers.length = 0;
 }
 
 /**
@@ -327,4 +375,92 @@ export async function triggerMessageReceivedHook(
  */
 export function hasMessageHooks(): boolean {
   return messageHandlers.length > 0;
+}
+
+// ==========================================
+// MESSAGE:SENDING HOOK FUNCTIONS
+// ==========================================
+
+/**
+ * Register a handler for message:sending events
+ *
+ * Unlike regular hooks, message sending hooks can return a result to modify/cancel messages.
+ */
+export function registerMessageSendingHook(handler: MessageSendingHookHandler): void {
+  messageSendingHandlers.push(handler);
+}
+
+/**
+ * Unregister a message sending hook handler
+ */
+export function unregisterMessageSendingHook(handler: MessageSendingHookHandler): void {
+  const index = messageSendingHandlers.indexOf(handler);
+  if (index !== -1) {
+    messageSendingHandlers.splice(index, 1);
+  }
+}
+
+/**
+ * Trigger message:sending hook and collect results
+ *
+ * If any handler returns { cancel: true }, the message is not sent.
+ * Handlers can also modify the content via { modifiedContent: "..." }.
+ */
+export async function triggerMessageSendingHook(
+  context: MessageSendingContext,
+): Promise<MessageSendingHookResult> {
+  if (messageSendingHandlers.length === 0) {
+    return {};
+  }
+
+  // Save original content for comparison at the end
+  const originalContent = context.content;
+
+  const event: MessageSendingHookEvent = {
+    type: "message",
+    action: "sending",
+    sessionKey: context.sessionKey ?? `${context.accountId ?? "unknown"}:${context.to}`,
+    context,
+    timestamp: new Date(),
+    messages: [],
+  };
+
+  let modifiedContent = context.content;
+
+  for (const handler of messageSendingHandlers) {
+    try {
+      const handlerResult = await handler(event);
+      if (handlerResult) {
+        // If cancelled, stop processing and return immediately
+        if (handlerResult.cancel) {
+          return { cancel: true };
+        }
+        // Collect content modifications
+        if (handlerResult.modifiedContent !== undefined) {
+          modifiedContent = handlerResult.modifiedContent;
+          // Update context for next handler in chain
+          event.context.content = modifiedContent;
+        }
+      }
+    } catch (err) {
+      console.error(
+        `Message sending hook error:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  // Return any modifications (compare against original, not context.content which may have been mutated)
+  if (modifiedContent !== originalContent) {
+    return { modifiedContent };
+  }
+
+  return {};
+}
+
+/**
+ * Check if any message sending hooks are registered
+ */
+export function hasMessageSendingHooks(): boolean {
+  return messageSendingHandlers.length > 0;
 }
