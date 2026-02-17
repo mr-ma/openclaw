@@ -13,7 +13,10 @@ import type { WebInboundMessage, WebListenerCloseReason } from "../inbound/types
 import type { ActiveWebListener, ActiveWebSendOptions } from "../active-listener.js";
 import type { PollInput } from "../../polls.js";
 
-// ── Outbox ──────────────────────────────────────────────────────────────────
+// ── Shared state via globalThis ──────────────────────────────────────────────
+// The whatsapp extension loads this module via Jiti (runtime TS loader) while
+// gateway server-methods load it via native ESM — creating two module instances.
+// Using globalThis ensures both instances share the same outbox and handler map.
 
 export type SimOutboxEntry = {
   seq: number;
@@ -23,35 +26,43 @@ export type SimOutboxEntry = {
   mediaUrl?: string;
 };
 
-let _seq = 0;
-const _outbox: SimOutboxEntry[] = [];
+type SimGlobalState = {
+  handlers: Map<string, (msg: WebInboundMessage) => Promise<void>>;
+  outbox: SimOutboxEntry[];
+  seq: number;
+};
+
+const _g = globalThis as unknown as { __openclawSim?: SimGlobalState };
+const _state: SimGlobalState = (_g.__openclawSim ??= {
+  handlers: new Map(),
+  outbox: [],
+  seq: 0,
+});
+
+// ── Outbox ──────────────────────────────────────────────────────────────────
 
 export const simOutbox = {
   push(to: string, text: string, mediaUrl?: string): SimOutboxEntry {
-    const entry: SimOutboxEntry = { seq: ++_seq, to, text, ts: Date.now(), mediaUrl };
-    _outbox.push(entry);
+    const entry: SimOutboxEntry = { seq: ++_state.seq, to, text, ts: Date.now(), mediaUrl };
+    _state.outbox.push(entry);
     console.log(`[sim] → ${to}: ${text.slice(0, 120)}`);
     return entry;
   },
   /** Return entries whose seq is strictly greater than `afterSeq`. */
   after(afterSeq = 0): SimOutboxEntry[] {
-    return _outbox.filter((e) => e.seq > afterSeq);
+    return _state.outbox.filter((e) => e.seq > afterSeq);
   },
   all(): SimOutboxEntry[] {
-    return [..._outbox];
+    return [..._state.outbox];
   },
   clear(): void {
-    _outbox.length = 0;
-    _seq = 0;
+    _state.outbox.length = 0;
+    _state.seq = 0;
   },
   get seq(): number {
-    return _seq;
+    return _state.seq;
   },
 };
-
-// ── Handler registry (inbound injection) ────────────────────────────────────
-
-const _handlers = new Map<string, (msg: WebInboundMessage) => Promise<void>>();
 
 export function simInject(params: {
   from: string;
@@ -65,7 +76,7 @@ export function simInject(params: {
   accountId?: string;
 }): { seq: number; promise: Promise<void> } {
   const accountId = params.accountId ?? "default";
-  const handler = _handlers.get(accountId);
+  const handler = _state.handlers.get(accountId);
   if (!handler) {
     throw new Error(`[sim] no handler registered for account "${accountId}"`);
   }
@@ -114,7 +125,7 @@ export async function simMonitorWebInbox(options: {
     signalClose?: (reason?: WebListenerCloseReason) => void;
   }
 > {
-  _handlers.set(options.accountId, options.onMessage);
+  _state.handlers.set(options.accountId, options.onMessage);
   console.log(`[sim] listener ready (account: ${options.accountId})`);
 
   let resolveClose!: (reason: WebListenerCloseReason) => void;
@@ -141,7 +152,7 @@ export async function simMonitorWebInbox(options: {
     sendReaction: async () => {},
     sendComposingTo: async () => {},
     close: async () => {
-      _handlers.delete(options.accountId);
+      _state.handlers.delete(options.accountId);
     },
     onClose,
     signalClose: (reason?: WebListenerCloseReason) =>
@@ -150,5 +161,5 @@ export async function simMonitorWebInbox(options: {
 }
 
 export function isSimMode(): boolean {
-  return _handlers.size > 0;
+  return _state.handlers.size > 0;
 }

@@ -187,6 +187,49 @@ describe("simInject", () => {
   });
 });
 
+// ── globalThis shared state ──────────────────────────────────────────────────
+
+describe("globalThis shared state", () => {
+  it("shares handlers map across separate module references via globalThis", async () => {
+    // Simulate what happens at runtime: one module instance registers a handler,
+    // and another module instance checks isSimMode(). Both should see the same
+    // _state via globalThis.__openclawSim.
+    const gState = (globalThis as unknown as { __openclawSim: { handlers: Map<string, unknown> } })
+      .__openclawSim;
+
+    expect(gState).toBeDefined();
+    expect(gState.handlers).toBeInstanceOf(Map);
+
+    // Register via simMonitorWebInbox
+    const listener = await simMonitorWebInbox({
+      verbose: false,
+      accountId: "globaltest",
+      authDir: "/tmp/fake",
+      onMessage: async () => {},
+    });
+
+    // Verify the handler is in the globalThis state
+    expect(gState.handlers.has("globaltest")).toBe(true);
+    expect(isSimMode()).toBe(true);
+
+    await listener.close!();
+    expect(gState.handlers.has("globaltest")).toBe(false);
+  });
+
+  it("shares outbox across separate module references via globalThis", () => {
+    const gState = (globalThis as unknown as { __openclawSim: { outbox: unknown[]; seq: number } })
+      .__openclawSim;
+
+    simOutbox.push("+111", "shared-test");
+    expect(gState.outbox.length).toBe(1);
+    expect(gState.seq).toBe(1);
+
+    simOutbox.clear();
+    expect(gState.outbox.length).toBe(0);
+    expect(gState.seq).toBe(0);
+  });
+});
+
 // ── simMonitorWebInbox ───────────────────────────────────────────────────────
 
 describe("simMonitorWebInbox", () => {
