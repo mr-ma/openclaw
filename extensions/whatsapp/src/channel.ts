@@ -470,6 +470,26 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> = {
   },
   gateway: {
     startAccount: async (ctx) => {
+      const simEnabled =
+        ctx.cfg?.channels?.whatsapp?.sim === true || process.env.OPENCLAW_SIM === "1";
+
+      if (simEnabled) {
+        const { simMonitorWebInbox } = await import("openclaw/plugin-sdk");
+        ctx.log?.info(`[${ctx.account.accountId}] starting in simulation mode`);
+        return getWhatsAppRuntime().channel.whatsapp.monitorWebChannel(
+          true,
+          simMonitorWebInbox,
+          true,
+          undefined,
+          ctx.runtime,
+          ctx.abortSignal,
+          {
+            statusSink: (next) => ctx.setStatus({ accountId: ctx.accountId, ...next }),
+            accountId: ctx.account.accountId,
+          },
+        );
+      }
+
       const account = ctx.account;
       const { e164, jid } = getWhatsAppRuntime().channel.whatsapp.readWebSelfId(account.authDir);
       const identity = e164 ? e164 : jid ? `jid ${jid}` : "unknown";

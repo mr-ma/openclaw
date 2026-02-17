@@ -371,3 +371,6 @@ export type { ProcessedLineMessage } from "../line/markdown-to-line.js";
 
 // Media utilities
 export { loadWebMedia, type WebMediaResult } from "../web/media.js";
+
+// Sim transport
+export { simMonitorWebInbox } from "../web/sim/index.js";
