@@ -102,8 +102,15 @@ export function simInject(params: {
     groupSubject: isGroup ? (params.groupSubject ?? "Sim Group") : undefined,
     selfE164: params.selfE164 ?? "+10000000000",
     sendComposing: async () => {},
-    reply: async () => {},
-    sendMedia: async () => {},
+    reply: async (text: string) => {
+      simOutbox.push(conversationId, text);
+    },
+    sendMedia: async (payload: any) => {
+      const caption = payload.caption ?? "";
+      const mediaType = payload.image ? "image" : payload.audio ? "audio" : payload.video ? "video" : payload.document ? "document" : "unknown";
+      const mediaUrl = `sim://media/${mediaType}/${Date.now()}`;
+      simOutbox.push(conversationId, caption, mediaUrl);
+    },
   };
 
   const seq = simOutbox.seq;
