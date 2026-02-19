@@ -12,6 +12,7 @@
 import type { WebInboundMessage, WebListenerCloseReason } from "../inbound/types.js";
 import type { ActiveWebListener, ActiveWebSendOptions } from "../active-listener.js";
 import type { PollInput } from "../../polls.js";
+import { triggerMessageReceivedHook, hasMessageHooks } from "../../hooks/internal-hooks.js";
 
 // ── Shared state via globalThis ──────────────────────────────────────────────
 // The whatsapp extension loads this module via Jiti (runtime TS loader) while
@@ -114,7 +115,45 @@ export function simInject(params: {
   };
 
   const seq = simOutbox.seq;
-  const promise = handler(msg);
+
+  // Dispatch message:received hooks (same as Baileys monitor does)
+  const promise = (async () => {
+    if (hasMessageHooks()) {
+      try {
+        const hookResult = await triggerMessageReceivedHook({
+          from: conversationId,
+          body: params.body,
+          chatType: isGroup ? "group" : "direct",
+          chatId: conversationId,
+          senderName: params.name,
+          senderE164: senderE164,
+          accountId,
+          timestamp: Math.floor(Date.now() / 1000),
+          groupSubject: isGroup ? (params.groupSubject ?? "Sim Group") : undefined,
+          reply: async (text: string) => {
+            simOutbox.push(conversationId, text);
+          },
+        });
+
+        if (hookResult.blocked) {
+          if (hookResult.reply) {
+            // Reply to the conversation (same as Baileys monitor's reply())
+            simOutbox.push(conversationId, hookResult.reply);
+          }
+          return; // Don't pass to agent
+        }
+
+        if (hookResult.modifiedContent !== undefined) {
+          msg.body = hookResult.modifiedContent;
+        }
+      } catch (hookErr) {
+        console.error(`[sim] hook error (non-fatal): ${String(hookErr)}`);
+      }
+    }
+
+    await handler(msg);
+  })();
+
   return { seq, promise };
 }
 
